@@ -7,6 +7,7 @@ import com.ffanalyzer.data.SessionRepository
 import com.ffanalyzer.data.SettingsDataStore
 import com.ffanalyzer.database.AppDatabase
 import com.ffanalyzer.network.ConnectionTracker
+import com.ffanalyzer.network.RetentionManager
 import com.ffanalyzer.overlay.OverlayController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,7 @@ class FFAnalyzerApp : Application() {
             connectionDao = database.connectionDao(),
             dnsDao = database.dnsDao(),
             httpMetadataDao = database.httpMetadataDao(),
+            runtimeLogDao = database.runtimeLogDao(),
             scope = applicationScope
         )
         overlayController = OverlayController()
@@ -59,6 +61,10 @@ class FFAnalyzerApp : Application() {
         // Safely recover any sessions that were active when the OS terminated the process
         applicationScope.launch {
             sessionRepository.recoverDanglingSessions()
+            RetentionManager(
+                sessionDao = database.sessionDao(),
+                runtimeLogDao = database.runtimeLogDao()
+            ).prune()
         }
     }
 }
