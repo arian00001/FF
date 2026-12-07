@@ -8,6 +8,7 @@ import com.ffanalyzer.network.TlsHelloParser
 import com.ffanalyzer.network.TrafficClassifier
 import com.ffanalyzer.network.TransportProtocol
 import org.junit.Assert.assertEquals
+import java.net.InetAddress
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -171,6 +172,32 @@ class ProtocolParsersTest {
         )
         assertEquals("DNS", result.category)
         assertTrue(result.contentVisible)
+    }
+
+    @Test
+    fun ipv6UdpResponseCarriesValidChecksum() {
+        val payload = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val packet = PacketProcessor.buildIpv6UdpResponse(
+            srcIp = InetAddress.getByName("2001:db8::1"),
+            dstIp = InetAddress.getByName("2001:db8::2"),
+            srcPort = 53,
+            dstPort = 53000,
+            payload = payload
+        )
+        assertEquals(0x60, packet[0].toInt() and 0xF0)
+        assertEquals(17, packet[6].toInt() and 0xFF)
+        assertEquals(40 + 8 + payload.size, packet.size)
+
+        val udpLength = 8 + payload.size
+        val pseudo = ByteArray(40 + udpLength)
+        System.arraycopy(packet, 8, pseudo, 0, 32)
+        pseudo[32] = ((udpLength shr 24) and 0xFF).toByte()
+        pseudo[33] = ((udpLength shr 16) and 0xFF).toByte()
+        pseudo[34] = ((udpLength shr 8) and 0xFF).toByte()
+        pseudo[35] = (udpLength and 0xFF).toByte()
+        pseudo[39] = 17
+        System.arraycopy(packet, 40, pseudo, 40, udpLength)
+        assertEquals(0, PacketProcessor.computeChecksum(pseudo, 0, pseudo.size))
     }
 
     @Test
