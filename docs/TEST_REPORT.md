@@ -49,7 +49,7 @@ These are listed as DEVICE PENDING in docs/BUG_REPORT.md and as A-K in docs/DEVI
 
 Run on 2026-12-07 with Python 3.11 and the dependencies from python_backend/requirements-test.txt.
 
-Result: 22 passed, 0 failed, 7 not executed.
+Result: 27 passed, 0 failed, 9 not executed.
 
 | Module | Tests | Result |
 | --- | --- | --- |
@@ -60,7 +60,8 @@ Result: 22 passed, 0 failed, 7 not executed.
 | test_websocket.py | 4 | pass |
 | test_protobuf.py | 2 | pass |
 | test_redaction.py | 3 | pass |
-| test_api.py | 7 | not executed in this environment |
+| test_har.py | 5 | pass |
+| test_api.py | 9 | not executed in this environment |
 
 Two real defects were found by this run and fixed:
 
@@ -69,7 +70,7 @@ Two real defects were found by this run and fixed:
 
 Additional check: all 16 modules that do not touch the database import cleanly (parsers, analyzers, redaction, authorization, secret manager, prompt builder, Gemini engine, packet ingestion).
 
-Not executed: tests/test_api.py covers the authorization gate, the full capture flow, metadata-only enforcement, the Gemini 503 path, the 409 for a session with no plaintext, the 401 for a non-local caller and the health payload. The build sandbox refuses package installation, so the greenlet wheel could not be added there. They run with:
+Not executed: tests/test_api.py covers the authorization gate, the full capture flow, metadata-only enforcement, the Gemini 503 path, the 409 for a session with no plaintext, the 401 for a non-local caller, the health payload and the HAR import endpoint (success plus junk rejection). The build sandbox refuses package installation, so the greenlet wheel could not be added there. They run with:
 
     cd python_backend && pip install -r requirements-test.txt && python -m pytest -q
 
