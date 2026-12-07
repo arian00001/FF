@@ -48,13 +48,67 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK & Licenses
+      - name: Set up Android SDK Base
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+          accept-android-sdk-licenses: 'true'
+          packages: ''
+
+      - name: Accept Android SDK Licenses Before Package Install
+        shell: bash
+        run: |
+          SDK_BIN="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_BIN" ]; then
+            SDK_BIN="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDK_BIN" ]; then
+            echo "::error::sdkmanager binary not found under ANDROID_HOME=${ANDROID_HOME}"
+            exit 1
+          fi
+          echo "sdkmanager_bin=${SDK_BIN}" >> "$GITHUB_ENV"
+          yes | "$SDK_BIN" --licenses || true
+
+      - name: Install & Verify Android SDK Packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$sdkmanager_bin" --install "platform-tools"
+          "$sdkmanager_bin" --install "platforms;android-35"
+
+          AVAILABLE_LIST="$("$sdkmanager_bin" --list || true)"
+          if [ -d "${ANDROID_HOME}/build-tools/35.0.0" ]; then
+            SELECTED_BT="35.0.0"
+          elif echo "$AVAILABLE_LIST" | grep -q "build-tools;35.0.0"; then
+            echo "Confirmed build-tools;35.0.0 in sdkmanager repository; installing..."
+            "$sdkmanager_bin" --install "build-tools;35.0.0"
+            SELECTED_BT="35.0.0"
+          else
+            echo "::warning::build-tools;35.0.0 not reported in sdkmanager repository; inspecting pre-installed/accepted build-tools..."
+            echo "$AVAILABLE_LIST" | grep "build-tools;" | head -n 20 || true
+            SELECTED_BT="$(ls -1 "${ANDROID_HOME}/build-tools" 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -z "$SELECTED_BT" ]; then
+              SELECTED_BT="34.0.0"
+              "$sdkmanager_bin" --install "build-tools;${SELECTED_BT}"
+            fi
+          fi
+
+          echo "ANDROID_BUILD_TOOLS_VERSION=${SELECTED_BT}" >> "$GITHUB_ENV"
+          echo "Using build-tools version: ${SELECTED_BT}"
+
+      - name: Verify Gradle compileSdk & buildToolsVersion Match Installed SDK
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+          COMPILE_SDK="$(grep -E 'compileSdk\s*=' app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1)"
+          echo "Gradle compileSdk=${COMPILE_SDK}, CI buildToolsVersion=${ANDROID_BUILD_TOOLS_VERSION}"
+          if [ ! -d "${ANDROID_HOME}/platforms/android-${COMPILE_SDK}" ]; then
+            echo "::error::Missing installed platform ${ANDROID_HOME}/platforms/android-${COMPILE_SDK}"
+            exit 1
+          fi
+          if [ ! -d "${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}" ]; then
+            echo "::error::Missing installed build-tools ${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}"
+            exit 1
+          fi
 
       - name: Set up Gradle & Cache
         uses: gradle/actions/setup-gradle@v4
@@ -102,7 +156,7 @@ jobs:
           fi
           ls -lh "$APK_PATH"
           sha256sum "$APK_PATH"
-          AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
+          AAPT2="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/aapt2"
           if [ -x "$AAPT2" ]; then
             "$AAPT2" dump badging "$APK_PATH" | head -n 12
           fi
@@ -168,14 +222,35 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK & Licenses
+      - name: Set up Android SDK Base
         if: steps.signing.outputs.enabled == 'true'
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+          accept-android-sdk-licenses: 'true'
+          packages: ''
+
+      - name: Accept Android SDK Licenses & Install Packages
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_BIN="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_BIN" ]; then
+            SDK_BIN="$(command -v sdkmanager || true)"
+          fi
+          yes | "$SDK_BIN" --licenses || true
+          "$SDK_BIN" --install "platform-tools"
+          "$SDK_BIN" --install "platforms;android-35"
+
+          AVAILABLE_LIST="$("$SDK_BIN" --list || true)"
+          if [ -d "${ANDROID_HOME}/build-tools/35.0.0" ] || echo "$AVAILABLE_LIST" | grep -q "build-tools;35.0.0"; then
+            "$SDK_BIN" --install "build-tools;35.0.0"
+            SELECTED_BT="35.0.0"
+          else
+            SELECTED_BT="$(ls -1 "${ANDROID_HOME}/build-tools" 2>/dev/null | sort -V | tail -n 1 || echo "34.0.0")"
+            "$SDK_BIN" --install "build-tools;${SELECTED_BT}"
+          fi
+          echo "ANDROID_BUILD_TOOLS_VERSION=${SELECTED_BT}" >> "$GITHUB_ENV"
 
       - name: Set up Gradle & Cache
         if: steps.signing.outputs.enabled == 'true'
@@ -205,7 +280,7 @@ jobs:
             echo "::error::Expected signed release APK not found at $RELEASE_APK"
             exit 1
           fi
-          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          APKSIGNER="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS_VERSION}/apksigner"
           if [ -x "$APKSIGNER" ]; then
             "$APKSIGNER" verify --verbose "$RELEASE_APK"
           fi

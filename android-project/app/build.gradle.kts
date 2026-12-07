@@ -8,6 +8,8 @@ plugins {
 android {
     namespace = "com.ffanalyzer"
     compileSdk = 35
+    buildToolsVersion = System.getenv("ANDROID_BUILD_TOOLS_VERSION")
+        ?.takeIf { it.isNotBlank() } ?: "35.0.0"
 
     defaultConfig {
         applicationId = "com.ffanalyzer"
