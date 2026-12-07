@@ -55,6 +55,9 @@ interface SessionDao {
 
     @Query("SELECT * FROM sessions WHERE status = 'ACTIVE'")
     suspend fun getDanglingActiveSessions(): List<SessionEntity>
+
+    @Query("DELETE FROM sessions WHERE start_time < :cutoff")
+    suspend fun deleteSessionsStartedBefore(cutoff: Long)
 }
 
 @Dao
@@ -167,6 +170,21 @@ interface WatchlistDao {
 
     @Query("DELETE FROM watchlist_items WHERE item_type = :type AND value = :value")
     suspend fun removeByTypeAndValue(type: String, value: String)
+}
+
+@Dao
+interface RuntimeLogDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: RuntimeLogEntity): Long
+
+    @Query("SELECT * FROM runtime_logs ORDER BY timestamp DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 300): Flow<List<RuntimeLogEntity>>
+
+    @Query("DELETE FROM runtime_logs WHERE timestamp < :cutoff")
+    suspend fun deleteOlderThan(cutoff: Long)
+
+    @Query("DELETE FROM runtime_logs WHERE id NOT IN (SELECT id FROM runtime_logs ORDER BY timestamp DESC LIMIT :maxLogs)")
+    suspend fun trimTo(maxLogs: Int)
 }
 
 @Dao
