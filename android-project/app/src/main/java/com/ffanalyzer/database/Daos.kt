@@ -18,6 +18,9 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE session_id = :sessionId LIMIT 1")
     fun observeSessionById(sessionId: String): Flow<SessionEntity?>
 
+    @Query("SELECT * FROM sessions ORDER BY start_time DESC LIMIT 1")
+    suspend fun latestSession(): SessionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSession(session: SessionEntity)
 
