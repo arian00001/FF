@@ -2,9 +2,8 @@ package com.ffanalyzer.network
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.os.Build
 import android.os.Process
-import android.system.OsConstants
+import android.util.Log
 import com.ffanalyzer.data.CaptureDiagnostics
 import com.ffanalyzer.data.LiveTrafficMetrics
 import com.ffanalyzer.data.MonitoringState
@@ -14,18 +13,19 @@ import com.ffanalyzer.database.DnsDao
 import com.ffanalyzer.database.DnsEntity
 import com.ffanalyzer.database.HttpMetadataDao
 import com.ffanalyzer.database.HttpMetadataEntity
+import com.ffanalyzer.database.RuntimeLogDao
+import com.ffanalyzer.database.RuntimeLogEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -38,24 +38,25 @@ data class PacketEvent(
 )
 
 /**
- * Coordinates bounded packet-metadata ingestion, duplicate event prevention,
- * UID attribution verification, DNS/HTTP cleartext correlation, and Room batch persistence.
+ * Turns parsed packets into flow records. Every row stores what was actually observed
+ * (addresses, ports, DNS answer, TLS SNI, QUIC version) together with an explicit
+ * confidence value, so encrypted traffic is never presented as inspected content.
  */
 class ConnectionTracker(
     private val context: Context,
     private val connectionDao: ConnectionDao,
     private val dnsDao: DnsDao,
     private val httpMetadataDao: HttpMetadataDao,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val runtimeLogDao: RuntimeLogDao? = null
 ) {
-    private val dnsObserver = DnsObserver()
+    companion object {
+        private const val LOG_TAG = "FFCapture"
+        private const val MAX_ACTIVE_FLOWS = 600
+        private const val MAX_RECENT_ERRORS = 12
+    }
 
-    private val eventChannel = Channel<PacketEvent>(
-        capacity = 4096,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST
-    )
-
-    private data class ActiveFlow(
+    private class ActiveFlow(
         val dbRowId: Long,
         val protocol: String,
         var state: String,
@@ -65,9 +66,11 @@ class ConnectionTracker(
         var lastTcpSeq: Long
     )
 
+    private val dnsObserver = DnsObserver()
+    private val eventChannel = Channel<PacketEvent>(Channel.UNLIMITED)
     private val activeFlows = ConcurrentHashMap<String, ActiveFlow>()
     private val seenEndpoints = ConcurrentHashMap.newKeySet<String>()
-    private val pendingDnsBatch = mutableListOf<DnsEntity>()
+    private val recentErrors = mutableListOf<String>()
 
     private val windowUploadBytes = AtomicLong(0L)
     private val windowDownloadBytes = AtomicLong(0L)
@@ -80,6 +83,10 @@ class ConnectionTracker(
     private val fragmentedPacketCounter = AtomicLong(0L)
     private val droppedPacketCounter = AtomicLong(0L)
     private val duplicatePreventedCounter = AtomicLong(0L)
+    private val dnsEventCounter = AtomicLong(0L)
+    private val tcpFlowCounter = AtomicLong(0L)
+    private val udpFlowCounter = AtomicLong(0L)
+    private val dnsFlowCounter = AtomicLong(0L)
 
     private var currentSessionId: String? = null
     private var targetPackageName: String = ""
@@ -97,20 +104,18 @@ class ConnectionTracker(
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
-    fun startSession(
-        sessionId: String,
-        appName: String,
-        packageName: String,
-        uid: Int
-    ) {
-        stopSession()
+    init {
+        startWorker()
+        startSpeedTicker()
+    }
+
+    fun startSession(sessionId: String, appName: String, packageName: String, uid: Int) {
         currentSessionId = sessionId
         targetAppName = appName
         targetPackageName = packageName
         targetUid = uid
         activeFlows.clear()
         seenEndpoints.clear()
-        pendingDnsBatch.clear()
         dnsObserver.clear()
         windowUploadBytes.set(0L)
         windowDownloadBytes.set(0L)
@@ -122,6 +127,11 @@ class ConnectionTracker(
         fragmentedPacketCounter.set(0L)
         droppedPacketCounter.set(0L)
         duplicatePreventedCounter.set(0L)
+        dnsEventCounter.set(0L)
+        tcpFlowCounter.set(0L)
+        udpFlowCounter.set(0L)
+        dnsFlowCounter.set(0L)
+        synchronized(recentErrors) { recentErrors.clear() }
 
         _liveMetrics.value = LiveTrafficMetrics(
             state = MonitoringState.MONITORING,
@@ -129,70 +139,14 @@ class ConnectionTracker(
             selectedAppName = appName,
             selectedPackageName = packageName
         )
-
         _diagnostics.value = CaptureDiagnostics(vpnStatus = MonitoringState.MONITORING)
-
-        workerJob = scope.launch(Dispatchers.IO) {
-            for (event in eventChannel) {
-                val sid = currentSessionId ?: continue
-                try {
-                    processEvent(sid, event)
-                    if (pendingDnsBatch.size >= 10) {
-                        flushDnsBatch()
-                    }
-                } catch (e: Exception) {
-                    recordParsingError(e.localizedMessage ?: "Worker processing error")
-                }
-            }
-            flushDnsBatch()
-        }
-
-        speedTickerJob = scope.launch(Dispatchers.Default) {
-            while (isActive) {
-                delay(1000L)
-                flushDnsBatch()
-                val upRate = windowUploadBytes.getAndSet(0L)
-                val downRate = windowDownloadBytes.getAndSet(0L)
-                val now = System.currentTimeMillis()
-                if (activeFlows.size > 1024) {
-                    activeFlows.entries.removeIf { now - it.value.lastSeenMs > 300_000L }
-                }
-                if (seenEndpoints.size > 4096) {
-                    seenEndpoints.clear()
-                }
-                val activeCount = activeFlows.values.count {
-                    now - it.lastSeenMs < 15_000L && it.state != "CLOSED"
-                }
-                _liveMetrics.update {
-                    it.copy(
-                        activeConnectionsCount = activeCount,
-                        uploadSpeedBytesPerSec = upRate,
-                        downloadSpeedBytesPerSec = downRate,
-                        totalUploadBytes = totalUploadBytes.get(),
-                        totalDownloadBytes = totalDownloadBytes.get()
-                    )
-                }
-                _diagnostics.update {
-                    it.copy(
-                        packetCount = rawPacketCounter.get(),
-                        parsedPacketCount = parsedPacketCounter.get(),
-                        unsupportedPacketCount = unsupportedPacketCounter.get(),
-                        fragmentedPacketCount = fragmentedPacketCounter.get(),
-                        droppedPacketCount = droppedPacketCounter.get(),
-                        duplicateEventsPrevented = duplicatePreventedCounter.get()
-                    )
-                }
-            }
-        }
+        log("INFO", "session", "Capture session started for " + packageName)
     }
 
     fun updateState(newState: MonitoringState, errorMessage: String? = null) {
-        _liveMetrics.update {
-            it.copy(state = newState, errorMessage = errorMessage)
-        }
-        _diagnostics.update {
-            it.copy(vpnStatus = newState)
-        }
+        _liveMetrics.value = _liveMetrics.value.copy(state = newState, errorMessage = errorMessage)
+        _diagnostics.value = _diagnostics.value.copy(vpnStatus = newState)
+        if (errorMessage != null) recordParsingError(errorMessage)
     }
 
     fun recordRawPacket() {
@@ -203,71 +157,122 @@ class ConnectionTracker(
         unsupportedPacketCounter.incrementAndGet()
     }
 
+    fun recordFragmentedPacket() {
+        fragmentedPacketCounter.incrementAndGet()
+    }
+
+    fun recordDroppedPacket() {
+        droppedPacketCounter.incrementAndGet()
+    }
+
     fun recordParsingError(message: String) {
-        _diagnostics.update { diag ->
-            diag.copy(
-                recentParsingErrors = (listOf(message) + diag.recentParsingErrors).take(20)
-            )
+        synchronized(recentErrors) {
+            recentErrors.add(message)
+            while (recentErrors.size > MAX_RECENT_ERRORS) recentErrors.removeAt(0)
         }
+        _diagnostics.value = _diagnostics.value.copy(
+            recentParsingErrors = synchronized(recentErrors) { recentErrors.toList() }
+        )
+        log("WARN", "parser", message)
     }
 
     fun submitPacket(isOutbound: Boolean, metadata: ParsedPacketMetadata) {
         parsedPacketCounter.incrementAndGet()
-        if (metadata.isFragmented) {
-            fragmentedPacketCounter.incrementAndGet()
-        }
-        val result = eventChannel.trySend(
-            PacketEvent(
-                timestampMs = System.currentTimeMillis(),
-                isOutbound = isOutbound,
-                metadata = metadata
-            )
+        if (metadata.isFragmented) fragmentedPacketCounter.incrementAndGet()
+        val result = eventChannel.trySend(PacketEvent(System.currentTimeMillis(), isOutbound, metadata))
+        if (!result.isSuccess) droppedPacketCounter.incrementAndGet()
+    }
+
+    fun stopSession() {
+        currentSessionId = null
+        activeFlows.clear()
+        _liveMetrics.value = _liveMetrics.value.copy(
+            state = MonitoringState.STOPPED,
+            activeConnectionsCount = 0,
+            uploadSpeedBytesPerSec = 0L,
+            downloadSpeedBytesPerSec = 0L
         )
-        if (result.isFailure) {
-            droppedPacketCounter.incrementAndGet()
+        _diagnostics.value = _diagnostics.value.copy(vpnStatus = MonitoringState.STOPPED)
+        log("INFO", "session", "Capture session stopped")
+    }
+
+    private fun startWorker() {
+        workerJob = scope.launch(Dispatchers.IO) {
+            for (event in eventChannel) {
+                try {
+                    handleEvent(event)
+                } catch (t: Throwable) {
+                    recordParsingError(t.message ?: "flow handling failure")
+                }
+            }
         }
     }
 
-    private suspend fun flushDnsBatch() {
-        val batch = synchronized(pendingDnsBatch) {
-            if (pendingDnsBatch.isEmpty()) return
-            val copy = pendingDnsBatch.toList()
-            pendingDnsBatch.clear()
-            copy
+    private fun startSpeedTicker() {
+        speedTickerJob = scope.launch(Dispatchers.Default) {
+            while (isActive) {
+                delay(1000)
+                val upload = windowUploadBytes.getAndSet(0L)
+                val download = windowDownloadBytes.getAndSet(0L)
+                _liveMetrics.value = _liveMetrics.value.copy(
+                    activeConnectionsCount = activeFlows.size,
+                    tcpCount = tcpFlowCounter.get().toInt(),
+                    udpCount = udpFlowCounter.get().toInt(),
+                    dnsCount = dnsFlowCounter.get().toInt(),
+                    uploadSpeedBytesPerSec = upload,
+                    downloadSpeedBytesPerSec = download,
+                    totalUploadBytes = totalUploadBytes.get(),
+                    totalDownloadBytes = totalDownloadBytes.get()
+                )
+                publishDiagnostics()
+            }
         }
-        dnsDao.insertDnsRecords(batch)
     }
 
-    private suspend fun processEvent(sessionId: String, event: PacketEvent) {
+    private fun publishDiagnostics() {
+        _diagnostics.value = _diagnostics.value.copy(
+            packetCount = rawPacketCounter.get(),
+            parsedPacketCount = parsedPacketCounter.get(),
+            unsupportedPacketCount = unsupportedPacketCounter.get(),
+            fragmentedPacketCount = fragmentedPacketCounter.get(),
+            dnsEventCount = dnsEventCounter.get(),
+            droppedPacketCount = droppedPacketCounter.get(),
+            duplicateEventsPrevented = duplicatePreventedCounter.get(),
+            lastSuccessTimestampMs = if (parsedPacketCounter.get() > 0L) {
+                System.currentTimeMillis()
+            } else {
+                _diagnostics.value.lastSuccessTimestampMs
+            },
+            recentParsingErrors = synchronized(recentErrors) { recentErrors.toList() }
+        )
+    }
+
+    private suspend fun handleEvent(event: PacketEvent) {
         val meta = event.metadata
         val now = event.timestampMs
+        val sessionId = currentSessionId
 
-        if (meta.dnsPayload != null) {
-            val mappings = dnsObserver.observeDnsPacket(meta.dnsPayload, now)
-            for (mapping in mappings) {
-                synchronized(pendingDnsBatch) {
-                    pendingDnsBatch.add(
-                        DnsEntity(
-                            sessionId = sessionId,
-                            timestamp = now,
-                            queryDomain = mapping.domain,
-                            resolvedIp = mapping.resolvedIp,
-                            recordType = mapping.recordType,
-                            ttlSeconds = mapping.ttlSeconds,
-                            responseStatus = mapping.responseStatus
-                        )
+        val dnsPayload = meta.dnsPayload
+        if (dnsPayload != null) {
+            val mappings = dnsObserver.observeDnsPacket(dnsPayload, now)
+            if (mappings.isNotEmpty()) {
+                dnsEventCounter.incrementAndGet()
+                if (sessionId != null) {
+                    dnsDao.insertDnsRecords(
+                        mappings.map { mapping ->
+                            DnsEntity(
+                                sessionId = sessionId,
+                                timestamp = now,
+                                queryDomain = mapping.domain,
+                                resolvedIp = mapping.resolvedIp,
+                                recordType = mapping.recordType,
+                                ttlSeconds = mapping.ttlSeconds,
+                                responseStatus = mapping.responseStatus
+                            )
+                        }
                     )
                 }
-                _liveMetrics.update {
-                    it.copy(
-                        dnsCount = it.dnsCount + 1,
-                        latestObservedDomain = mapping.domain,
-                        latestEventSummary = "DNS ${mapping.domain} (${mapping.responseStatus})"
-                    )
-                }
-                _diagnostics.update {
-                    it.copy(dnsEventCount = it.dnsEventCount + 1, lastSuccessTimestampMs = now)
-                }
+                _liveMetrics.value = _liveMetrics.value.copy(latestObservedDomain = mappings.first().domain)
             }
         }
 
@@ -275,200 +280,207 @@ class ConnectionTracker(
         val remotePort = if (event.isOutbound) meta.destinationPort else meta.sourcePort
         val localPort = if (event.isOutbound) meta.sourcePort else meta.destinationPort
 
-        if (meta.cleartextHttp != null) {
-            val http = meta.cleartextHttp
-            if (http.isRequest && http.method != null && http.path != null) {
-                val hostPart = http.host ?: "$remoteIp:$remotePort"
-                httpMetadataDao.insert(
-                    HttpMetadataEntity(
-                        sessionId = sessionId,
-                        destinationIp = remoteIp,
-                        destinationPort = remotePort,
-                        method = http.method,
-                        url = "http://$hostPart${http.path}",
-                        path = http.path,
-                        statusCode = null,
-                        contentType = http.contentType,
-                        requestTimestamp = now,
-                        responseTimestamp = null
-                    )
-                )
-            }
-        }
-
-        if (event.isOutbound) {
-            windowUploadBytes.addAndGet(meta.totalLength.toLong())
-            totalUploadBytes.addAndGet(meta.totalLength.toLong())
-        } else {
-            windowDownloadBytes.addAndGet(meta.totalLength.toLong())
-            totalDownloadBytes.addAndGet(meta.totalLength.toLong())
-        }
-
         val protocolLabel = when {
-            meta.isDnsTraffic -> "DNS"
+            dnsPayload != null -> "DNS"
             meta.protocol == TransportProtocol.TCP -> "TCP"
             meta.protocol == TransportProtocol.UDP -> "UDP"
             else -> "OTHER"
         }
 
-        val flowKey = "${protocolLabel}_${localPort}_${remoteIp}_${remotePort}"
+        val classification = meta.classification
+        val sni = meta.tls?.serverName
         val dnsResolution = dnsObserver.resolveDomainForIp(remoteIp, now)
-        val nextState = deriveConnectionState(meta, activeFlows[flowKey]?.state)
+        val domain = dnsResolution?.domain ?: sni ?: meta.cleartextHttp?.host
+        val dnsConfidence = when {
+            dnsResolution != null -> dnsResolution.confidence
+            sni != null -> "TLS_SNI"
+            else -> "NONE"
+        }
+
+        val http = meta.cleartextHttp
+        if (http != null && http.isRequest && sessionId != null) {
+            httpMetadataDao.insert(
+                HttpMetadataEntity(
+                    sessionId = sessionId,
+                    destinationIp = remoteIp,
+                    destinationPort = remotePort,
+                    method = http.method ?: "",
+                    url = buildUrl(http.host, http.path, remoteIp, remotePort),
+                    path = http.path ?: "",
+                    statusCode = http.statusCode,
+                    contentType = http.contentType,
+                    requestTimestamp = now,
+                    responseTimestamp = null
+                )
+            )
+        }
+
+        val uploadDelta = if (event.isOutbound) meta.totalLength.toLong() else 0L
+        val downloadDelta = if (event.isOutbound) 0L else meta.totalLength.toLong()
+        val flowKey = protocolLabel + "_" + localPort + "_" + remoteIp + "_" + remotePort
 
         val existing = activeFlows[flowKey]
         if (existing != null) {
-            // Suppress exact duplicate TCP segment retransmissions within 20ms
-            if (
-                meta.protocol == TransportProtocol.TCP &&
-                meta.tcpSeqNum > 0L &&
-                meta.tcpSeqNum == existing.lastTcpSeq &&
-                (now - existing.lastSeenMs) < 20L
-            ) {
-                duplicatePreventedCounter.incrementAndGet()
-                return
-            }
-
-            val deltaUp = if (event.isOutbound) meta.totalLength.toLong() else 0L
-            val deltaDown = if (!event.isOutbound) meta.totalLength.toLong() else 0L
-            existing.uploadBytes += deltaUp
-            existing.downloadBytes += deltaDown
+            existing.uploadBytes += uploadDelta
+            existing.downloadBytes += downloadDelta
             existing.lastSeenMs = now
-            existing.state = nextState
             existing.lastTcpSeq = meta.tcpSeqNum
-
-            connectionDao.incrementStats(
-                connectionId = existing.dbRowId,
-                deltaUp = deltaUp,
-                deltaDown = deltaDown,
-                deltaPackets = 1,
-                timestamp = now,
-                state = nextState,
-                domain = dnsResolution?.domain,
-                dnsTimestamp = dnsResolution?.observedAtMs,
-                dnsConfidence = dnsResolution?.confidence ?: "NONE"
-            )
-            _diagnostics.update { it.copy(lastSuccessTimestampMs = now) }
+            if (sessionId != null) {
+                connectionDao.incrementStats(
+                    connectionId = existing.dbRowId,
+                    deltaUp = uploadDelta,
+                    deltaDown = downloadDelta,
+                    deltaPackets = 1,
+                    timestamp = now,
+                    state = existing.state,
+                    domain = domain,
+                    dnsTimestamp = if (domain != null) now else null,
+                    dnsConfidence = dnsConfidence
+                )
+            }
+            addBytes(uploadDelta, downloadDelta)
             return
         }
 
-        val (attribution, attributionSource) = verifyAttribution(
-            meta = meta,
-            isOutbound = event.isOutbound,
-            localPort = localPort,
-            remoteIp = remoteIp,
-            remotePort = remotePort
-        )
+        if (sessionId == null) return
+        if (activeFlows.size >= MAX_ACTIVE_FLOWS) {
+            droppedPacketCounter.incrementAndGet()
+            return
+        }
 
-        val endpointKey = "$remoteIp:$remotePort:$protocolLabel"
+        val endpointKey = remoteIp + ":" + remotePort + ":" + protocolLabel
         val isRepeated = !seenEndpoints.add(endpointKey)
+        if (isRepeated) duplicatePreventedCounter.incrementAndGet()
 
-        val upBytes = if (event.isOutbound) meta.totalLength.toLong() else 0L
-        val downBytes = if (!event.isOutbound) meta.totalLength.toLong() else 0L
-        val eventId = "evt_${UUID.randomUUID().toString().take(8)}"
+        val attribution = resolveAttribution(meta, event.isOutbound)
+        val connectionState = deriveState(meta)
 
         val insertedId = connectionDao.insertConnection(
             ConnectionEntity(
-                captureEventId = eventId,
+                captureEventId = "evt_" + UUID.randomUUID().toString().take(8),
                 sessionId = sessionId,
                 timestamp = now,
                 lastSeenTimestamp = now,
-                attribution = attribution,
-                attributionSource = attributionSource,
+                attribution = attribution.first,
+                attributionSource = attribution.second,
                 destinationIp = remoteIp,
                 destinationPort = remotePort,
                 sourcePort = localPort,
-                domain = dnsResolution?.domain,
-                dnsTimestamp = dnsResolution?.observedAtMs,
+                domain = domain,
+                dnsTimestamp = if (domain != null) now else null,
                 protocol = protocolLabel,
-                connectionState = nextState,
-                uploadBytes = upBytes,
-                downloadBytes = downBytes,
+                connectionState = connectionState,
+                uploadBytes = uploadDelta,
+                downloadBytes = downloadDelta,
                 packetCount = 1,
-                dnsConfidence = dnsResolution?.confidence ?: "NONE",
-                isRepeated = isRepeated
+                dnsConfidence = dnsConfidence,
+                isRepeated = isRepeated,
+                trafficCategory = classification?.category ?: "UNKNOWN",
+                applicationProtocol = classification?.applicationProtocol ?: "",
+                tlsSni = sni,
+                alpn = meta.tls?.alpnProtocols?.joinToString(","),
+                tlsVersion = meta.tls?.tlsVersion,
+                quicVersion = meta.quic?.version,
+                observationConfidence = (classification?.confidence ?: ObservationConfidence.UNKNOWN).name,
+                contentVisible = classification?.contentVisible ?: false,
+                observabilityNote = classification?.note
             )
         )
 
         activeFlows[flowKey] = ActiveFlow(
             dbRowId = insertedId,
             protocol = protocolLabel,
-            state = nextState,
-            uploadBytes = upBytes,
-            downloadBytes = downBytes,
+            state = connectionState,
+            uploadBytes = uploadDelta,
+            downloadBytes = downloadDelta,
             lastSeenMs = now,
             lastTcpSeq = meta.tcpSeqNum
         )
 
-        _liveMetrics.update { metrics ->
-            metrics.copy(
-                totalConnectionsCount = metrics.totalConnectionsCount + 1,
-                tcpCount = metrics.tcpCount + if (protocolLabel == "TCP") 1 else 0,
-                udpCount = metrics.udpCount + if (protocolLabel == "UDP" || protocolLabel == "DNS") 1 else 0,
-                latestObservedDomain = dnsResolution?.domain ?: metrics.latestObservedDomain,
-                latestEventSummary = "$protocolLabel $remoteIp:$remotePort"
-            )
+        addBytes(uploadDelta, downloadDelta)
+
+        when (protocolLabel) {
+            "DNS" -> dnsFlowCounter.incrementAndGet()
+            "TCP" -> tcpFlowCounter.incrementAndGet()
+            "UDP" -> udpFlowCounter.incrementAndGet()
         }
-        _diagnostics.update { it.copy(lastSuccessTimestampMs = now) }
+
+        _liveMetrics.value = _liveMetrics.value.copy(
+            totalConnectionsCount = _liveMetrics.value.totalConnectionsCount + 1,
+            activeConnectionsCount = activeFlows.size,
+            latestObservedDomain = domain ?: _liveMetrics.value.latestObservedDomain,
+            latestEventSummary = protocolLabel + " " + remoteIp + ":" + remotePort +
+                (if (domain != null) " (" + domain + ")" else "")
+        )
     }
 
-    private fun verifyAttribution(
-        meta: ParsedPacketMetadata,
-        isOutbound: Boolean,
-        localPort: Int,
-        remoteIp: String,
-        remotePort: Int
-    ): Pair<String, String> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && connectivityManager != null) {
-            try {
-                val osProto = when (meta.protocol) {
-                    TransportProtocol.TCP -> OsConstants.IPPROTO_TCP
-                    TransportProtocol.UDP -> OsConstants.IPPROTO_UDP
-                    else -> null
-                }
-                if (osProto != null && localPort > 0 && remotePort > 0) {
-                    val localIp = if (isOutbound) meta.sourceIp else meta.destinationIp
-                    val ownerUid = connectivityManager.getConnectionOwnerUid(
-                        osProto,
-                        InetSocketAddress(localIp, localPort),
-                        InetSocketAddress(remoteIp, remotePort)
-                    )
-                    if (ownerUid != Process.INVALID_UID) {
-                        return if (ownerUid == targetUid) {
-                            "selected_app" to "connectivity_uid_lookup"
-                        } else {
-                            "unknown" to "uid_mismatch_$ownerUid"
-                        }
-                    }
-                }
-            } catch (_: SecurityException) {
-            } catch (_: Exception) {
-            }
-        }
-
-        return if (targetUid != Process.INVALID_UID) {
-            "selected_app" to "vpn_per_app_route"
-        } else {
-            "unknown" to "unattributed"
-        }
+    private fun addBytes(upload: Long, download: Long) {
+        windowUploadBytes.addAndGet(upload)
+        windowDownloadBytes.addAndGet(download)
+        totalUploadBytes.addAndGet(upload)
+        totalDownloadBytes.addAndGet(download)
     }
 
-    private fun deriveConnectionState(meta: ParsedPacketMetadata, currentState: String?): String {
-        if (meta.protocol == TransportProtocol.UDP) return "ACTIVE"
+    private fun buildUrl(host: String?, path: String?, remoteIp: String, remotePort: Int): String {
+        val authority = host ?: (remoteIp + ":" + remotePort)
+        val suffix = if (path.isNullOrBlank()) "/" else path
+        return "http://" + authority + suffix
+    }
+
+    private fun deriveState(meta: ParsedPacketMetadata): String = when {
+        meta.isSyn && !meta.isAck -> "SYN_SENT"
+        meta.isSyn && meta.isAck -> "SYN_ACK"
+        meta.isRst -> "RESET"
+        meta.isFin -> "CLOSED"
+        meta.protocol == TransportProtocol.UDP -> "ACTIVE"
+        else -> "ESTABLISHED"
+    }
+
+    private fun resolveAttribution(meta: ParsedPacketMetadata, isOutbound: Boolean): Pair<String, String> {
+        val uid = resolveOwnerUid(meta, isOutbound)
         return when {
-            meta.isRst || meta.isFin -> "CLOSED"
-            meta.isSyn && !meta.isAck -> "SYN_SENT"
-            meta.isAck -> "ESTABLISHED"
-            else -> currentState ?: "ACTIVE"
+            uid == Process.INVALID_UID -> Pair("unknown", "unattributed")
+            uid == targetUid -> Pair("selected_app", "connectivity_uid_lookup")
+            else -> Pair("excluded_system", "connectivity_uid_lookup")
         }
     }
 
-    fun stopSession() {
-        workerJob?.cancel()
-        speedTickerJob?.cancel()
-        workerJob = null
-        speedTickerJob = null
-        currentSessionId = null
-        activeFlows.clear()
-        seenEndpoints.clear()
+    private fun resolveOwnerUid(meta: ParsedPacketMetadata, isOutbound: Boolean): Int {
+        val manager = connectivityManager ?: return Process.INVALID_UID
+        val protocolNumber = when (meta.protocol) {
+            TransportProtocol.TCP -> 6
+            TransportProtocol.UDP -> 17
+            else -> return Process.INVALID_UID
+        }
+        return try {
+            val localIp = if (isOutbound) meta.sourceIp else meta.destinationIp
+            val localPort = if (isOutbound) meta.sourcePort else meta.destinationPort
+            val remoteIp = if (isOutbound) meta.destinationIp else meta.sourceIp
+            val remotePort = if (isOutbound) meta.destinationPort else meta.sourcePort
+            manager.getConnectionOwnerUid(
+                protocolNumber,
+                InetSocketAddress(InetAddress.getByName(localIp), localPort),
+                InetSocketAddress(InetAddress.getByName(remoteIp), remotePort)
+            )
+        } catch (t: Throwable) {
+            Process.INVALID_UID
+        }
+    }
+
+    private fun log(level: String, tag: String, message: String) {
+        val priority = when (level) {
+            "ERROR" -> Log.ERROR
+            "WARN" -> Log.WARN
+            else -> Log.INFO
+        }
+        Log.println(priority, LOG_TAG, tag + ": " + message)
+        val dao = runtimeLogDao ?: return
+        val entry = RuntimeLogEntity(
+            timestamp = System.currentTimeMillis(),
+            level = level,
+            tag = tag,
+            message = message.take(500)
+        )
+        scope.launch(Dispatchers.IO) { runCatching { dao.insert(entry) } }
     }
 }
