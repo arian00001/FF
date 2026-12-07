@@ -123,3 +123,52 @@ def test_health_reports_configuration(client):
     body = client.get("/api/v1/health").json()
     assert body["status"] == "ok"
     assert body["gemini_configured"] is False
+
+
+def test_har_import_stores_raw_exchanges(client, session_id):
+    import json as jsonlib
+
+    har = {
+        "log": {
+            "version": "1.2",
+            "entries": [
+                {
+                    "startedDateTime": "2026-12-07T10:00:00.000Z",
+                    "time": 88.0,
+                    "request": {
+                        "method": "GET",
+                        "url": "https://api.example.test/v1/profile?token=abc",
+                        "headers": [{"name": "Authorization", "value": "Bearer xyz"}],
+                    },
+                    "response": {
+                        "status": 200,
+                        "headers": [{"name": "Content-Type", "value": "application/json"}],
+                        "content": {"mimeType": "application/json", "text": '{"name":"alice"}'},
+                    },
+                }
+            ],
+        }
+    }
+    imported = client.post(
+        f"/api/v1/sessions/{session_id}/import/har",
+        content=jsonlib.dumps(har),
+        headers={"Content-Type": "application/json"},
+    )
+    assert imported.status_code == 200
+    assert imported.json() == {"imported": 1, "with_response": 1, "skipped": 0}
+
+    listed = client.get(f"/api/v1/sessions/{session_id}/requests").json()
+    assert listed["total"] == 1
+    record = listed["requests"][0]
+    assert record["source"] == "har-import"
+    assert record["headers"]["Authorization"] == "[REDACTED]"
+    assert record["has_response"] is True
+
+
+def test_har_import_rejects_junk(client, session_id):
+    response = client.post(
+        f"/api/v1/sessions/{session_id}/import/har",
+        content=b"not json",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 422
