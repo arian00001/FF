@@ -32,53 +32,20 @@ class RequestIn(BaseModel):
 
 
 def _prepare(payload: RequestIn) -> dict:
-    url, warnings = redact_url(payload.url)
-    headers, header_warnings = redact_headers(payload.headers)
-    warnings += header_warnings
-    parts = urlsplit(payload.url)
-    query, query_warnings = redact_query({k: v for k, v in parse_qs(parts.query).items()})
-    warnings += query_warnings
-
-    content_type = payload.content_type or headers.get("Content-Type", "") or headers.get("content-type", "")
-    raw = payload.body.encode("utf-8") if payload.body is not None else None
-    kind = json_parser.classify(raw, content_type)
-    stored_body = None
-    if kind == "json":
-        ok, parsed = json_parser.try_parse_json(raw)
-        if ok:
-            redacted, body_warnings = redact_body(parsed)
-            warnings += body_warnings
-            stored_body = json.dumps(redacted)
-        else:
-            stored_body = json_parser.decode_text(raw)
-    elif kind in ("text", "form"):
-        stored_body = json_parser.decode_text(raw)
-    elif kind == "multipart":
-        warnings.append("multipart part bodies are not stored; only metadata was kept")
-    elif kind == "binary":
-        warnings.append("binary request body was not stored as text")
-
-    return {
-        "exchange_id": payload.exchange_id or f"ex_{uuid.uuid4().hex[:16]}",
-        "session_id": payload.session_id,
-        "kind": "DECRYPTED_HTTP",
-        "source": payload.source,
-        "decryption_status": payload.decryption_status,
-        "method": payload.method.upper(),
-        "url": url,
-        "host": parts.netloc,
-        "path": parts.path or "/",
-        "query": query,
-        "request_headers": headers,
-        "request_body": stored_body,
-        "request_body_kind": kind,
-        "request_size": len(raw or b""),
-        "content_type": content_type,
-        "duration_ms": payload.duration_ms,
-        "connection_id": payload.connection_id,
-        "timestamp": payload.timestamp or utcnow(),
-        "redaction_warnings": warnings,
-    }
+    return exchange_builder.build_request(
+        session_id=payload.session_id,
+        exchange_id=payload.exchange_id,
+        source=payload.source,
+        decryption_status=payload.decryption_status,
+        method=payload.method,
+        url=payload.url,
+        headers=payload.headers,
+        body=payload.body,
+        content_type=payload.content_type,
+        timestamp=payload.timestamp,
+        duration_ms=payload.duration_ms,
+        connection_id=payload.connection_id,
+    )
 
 
 @router.post("/requests", status_code=201, dependencies=[Depends(require_analyst)])
