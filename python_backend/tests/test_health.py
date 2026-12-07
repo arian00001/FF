@@ -67,9 +67,19 @@ def test_inventory_supplies_urls_and_allowlist(local_endpoint, tmp_path):
     assert "http_status" in table.read_text()
 
 
-def test_inventory_sample_url_is_used():
-    urls, _ = api_health.load_endpoints("/dev/null") if False else ([], set())
-    assert urls == []
+def test_inventory_sample_url_is_used(tmp_path):
+    inventory = tmp_path / "api_inventory.json"
+    inventory.write_text(
+        json.dumps(
+            {
+                "authorized_hosts": ["api.test"],
+                "endpoints": [{"endpoint": "GET /health", "sample_url": "https://api.test/health"}],
+            }
+        )
+    )
+    urls, allowed = api_health.load_endpoints(str(inventory))
+    assert urls == ["https://api.test/health"]
+    assert allowed == {"api.test"}
 
 
 def test_scrub_hides_secrets_in_query():
