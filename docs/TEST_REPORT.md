@@ -49,7 +49,7 @@ These are listed as DEVICE PENDING in docs/BUG_REPORT.md and as A-K in docs/DEVI
 
 Run on 2026-12-07 with Python 3.11 and the dependencies from python_backend/requirements-test.txt.
 
-Result: 27 passed, 0 failed, 9 not executed.
+Result: 56 passed, 0 failed, 0 not executed.
 
 | Module | Tests | Result |
 | --- | --- | --- |
@@ -61,18 +61,44 @@ Result: 27 passed, 0 failed, 9 not executed.
 | test_protobuf.py | 2 | pass |
 | test_redaction.py | 3 | pass |
 | test_har.py | 5 | pass |
-| test_api.py | 9 | not executed in this environment |
+| test_termux_export.py | 7 | pass |
+| test_health.py | 7 | pass |
+| test_analysis.py | 4 | pass |
+| test_api.py | 11 | pass |
 
-Two real defects were found by this run and fixed:
+The whole suite now runs: installing SQLAlchemy[asyncio] brings the greenlet bridge, so the
+database-backed API tests execute instead of being skipped.
+
+Two real defects were found by the earlier run and fixed:
 
 1. SNI decoding used the idna codec together with errors="replace", which that codec rejects, so a valid ClientHello raised UnicodeError. The parser now falls back to latin-1.
 2. SQLAlchemy's asyncio extension needs the greenlet bridge, but the manifest listed SQLAlchemy without the asyncio extra, so every database-backed test failed at import. Both requirement files now use SQLAlchemy[asyncio].
 
 Additional check: all 16 modules that do not touch the database import cleanly (parsers, analyzers, redaction, authorization, secret manager, prompt builder, Gemini engine, packet ingestion).
 
-Not executed: tests/test_api.py covers the authorization gate, the full capture flow, metadata-only enforcement, the Gemini 503 path, the 409 for a session with no plaintext, the 401 for a non-local caller, the health payload and the HAR import endpoint (success plus junk rejection). The build sandbox refuses package installation, so the greenlet wheel could not be added there. They run with:
+What the API suite now covers: the authorization gate, the full capture flow, metadata-only
+enforcement, the Gemini 503 path, the 409 for a session with no plaintext, the 401 for a
+non-local caller, the health payload, HAR import (success and junk rejection) and the Termux
+export endpoint (all six files, path templating, 404 for an unknown session).
+
+Run it with:
 
     cd python_backend && pip install -r requirements-test.txt && python -m pytest -q
 
-No result is claimed for them until they run.
+## New coverage added for the Termux hand-off
+
+- test_termux_export.py: the six files are all produced, endpoints collapse to a path
+  template, HAR keeps only exchanges that really have a response, DNS and connections stay
+  separate, an unlabelled session exports an empty event list plus an explicit limitation,
+  redaction counts reach the summary, and the zip round-trips.
+- test_health.py: a probe against a local HTTP server reports DNS/TCP/HTTP and JSON
+  validity; a host outside the allow-list is refused before any check runs; a run with no
+  allow-list exits with code 2; the inventory file supplies both URLs and hosts; secrets in
+  query strings are scrubbed from reports.
+- test_analysis.py: inventory totals, latency/error-rate flags, DNS domain grouping and the
+  CLI guards.
+
+Still not covered by automated tests: the Android VPN lifecycle, per-app routing, internet
+survival with Free Fire MAX and Room persistence across process death. All of them need a
+physical device; see docs/DEVICE_TEST_PLAN.md.
 
