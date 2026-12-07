@@ -1,0 +1,19 @@
+# Runtime dependencies for the analyzer backend.
+fastapi>=0.115
+uvicorn[standard]>=0.32
+pydantic>=2.9
+SQLAlchemy>=2.0.36
+aiosqlite>=0.20
+httpx>=0.27
+h11>=0.14
+h2>=4.1
+websockets>=13.1
+cryptography>=43
+google-genai>=1.40
+protobuf>=5.28
+# Authorized debug proxy and offline packet work. Install on the workstation that
+# performs the capture, not necessarily on the API host.
+mitmproxy>=11.0
+scapy>=2.6
+dpkt>=1.9.8
+pyshark>=0.6
