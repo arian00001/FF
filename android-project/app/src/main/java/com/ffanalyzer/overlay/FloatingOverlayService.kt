@@ -160,9 +160,10 @@ class FloatingOverlayService : android.app.Service(),
                     overlayState = overlayUi,
                     darkMode = appSettings.darkThemeEnabled,
                     onDrag = { dx, dy ->
-                        layoutParams.x += dx.roundToInt()
-                        layoutParams.y += dy.roundToInt()
-                        runCatching { windowManager.updateViewLayout(this@apply, layoutParams) }
+                        val winParams = this@FloatingOverlayService.layoutParams
+                        winParams.x += dx.roundToInt()
+                        winParams.y += dy.roundToInt()
+                        runCatching { windowManager.updateViewLayout(this@apply, winParams) }
                     },
                     onToggleMinimize = {
                         appContainer.overlayController.toggleMinimized()
