@@ -403,6 +403,56 @@ object PacketProcessor {
         return result
     }
 
+    /**
+     * Builds the IPv6 UDP packet used to inject a resolver answer back into the tun.
+     * Unlike IPv4, the UDP checksum is mandatory over IPv6, so it is computed over the
+     * IPv6 pseudo-header plus the UDP header and payload.
+     */
+    fun buildIpv6UdpResponse(
+        srcIp: InetAddress,
+        dstIp: InetAddress,
+        srcPort: Int,
+        dstPort: Int,
+        payload: ByteArray
+    ): ByteArray {
+        val udpLength = 8 + payload.size
+        val buffer = ByteBuffer.allocate(40 + udpLength)
+
+        buffer.put(0x60.toByte())
+        buffer.put(0.toByte())
+        buffer.put(0.toByte())
+        buffer.put(0.toByte())
+        buffer.putShort(udpLength.toShort())
+        buffer.put(PROTO_UDP.toByte())
+        buffer.put(64.toByte())
+        buffer.put(srcIp.address)
+        buffer.put(dstIp.address)
+
+        buffer.putShort(srcPort.toShort())
+        buffer.putShort(dstPort.toShort())
+        buffer.putShort(udpLength.toShort())
+        buffer.putShort(0.toShort())
+        buffer.put(payload)
+
+        val result = buffer.array()
+
+        val pseudo = ByteBuffer.allocate(40 + udpLength)
+        pseudo.put(srcIp.address)
+        pseudo.put(dstIp.address)
+        pseudo.putInt(udpLength)
+        pseudo.put(0.toByte())
+        pseudo.put(0.toByte())
+        pseudo.put(0.toByte())
+        pseudo.put(PROTO_UDP.toByte())
+        pseudo.put(result, 40, udpLength)
+
+        var checksum = computeChecksum(pseudo.array(), 0, pseudo.array().size)
+        if (checksum == 0) checksum = 0xFFFF
+        result[46] = ((checksum ushr 8) and 0xFF).toByte()
+        result[47] = (checksum and 0xFF).toByte()
+        return result
+    }
+
     fun computeChecksum(data: ByteArray, offset: Int, length: Int): Int {
         var sum = 0L
         var i = offset
