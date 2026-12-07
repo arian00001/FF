@@ -44,3 +44,34 @@ Run: GitHub Actions workflow "Android APK CI/CD", run 47758868805, conclusion su
 - DNS correlation accuracy against real CDN traffic: requires a device.
 
 These are listed as DEVICE PENDING in docs/BUG_REPORT.md and as A-K in docs/DEVICE_TEST_PLAN.md. No device test result is claimed.
+
+## Python backend suite
+
+Run on 2026-12-07 with Python 3.11 and the dependencies from python_backend/requirements-test.txt.
+
+Result: 22 passed, 0 failed, 7 not executed.
+
+| Module | Tests | Result |
+| --- | --- | --- |
+| test_http.py | 4 | pass |
+| test_http2.py | 2 | pass |
+| test_tls.py | 3 | pass |
+| test_json.py | 4 | pass |
+| test_websocket.py | 4 | pass |
+| test_protobuf.py | 2 | pass |
+| test_redaction.py | 3 | pass |
+| test_api.py | 7 | not executed in this environment |
+
+Two real defects were found by this run and fixed:
+
+1. SNI decoding used the idna codec together with errors="replace", which that codec rejects, so a valid ClientHello raised UnicodeError. The parser now falls back to latin-1.
+2. SQLAlchemy's asyncio extension needs the greenlet bridge, but the manifest listed SQLAlchemy without the asyncio extra, so every database-backed test failed at import. Both requirement files now use SQLAlchemy[asyncio].
+
+Additional check: all 16 modules that do not touch the database import cleanly (parsers, analyzers, redaction, authorization, secret manager, prompt builder, Gemini engine, packet ingestion).
+
+Not executed: tests/test_api.py covers the authorization gate, the full capture flow, metadata-only enforcement, the Gemini 503 path, the 409 for a session with no plaintext, the 401 for a non-local caller and the health payload. The build sandbox refuses package installation, so the greenlet wheel could not be added there. They run with:
+
+    cd python_backend && pip install -r requirements-test.txt && python -m pytest -q
+
+No result is claimed for them until they run.
+
