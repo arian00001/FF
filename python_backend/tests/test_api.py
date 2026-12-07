@@ -172,3 +172,65 @@ def test_har_import_rejects_junk(client, session_id):
         headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 422
+
+
+def test_termux_export_bundles_the_session(client, session_id):
+    import io
+    import json as jsonlib
+    import zipfile
+
+    har = {
+        "log": {
+            "version": "1.2",
+            "entries": [
+                {
+                    "startedDateTime": "2026-12-07T10:00:00.000Z",
+                    "time": 64.0,
+                    "request": {
+                        "method": "GET",
+                        "url": "https://api.example.test/v1/profile/7",
+                        "headers": [{"name": "Accept", "value": "application/json"}],
+                    },
+                    "response": {
+                        "status": 200,
+                        "headers": [{"name": "Content-Type", "value": "application/json"}],
+                        "content": {"mimeType": "application/json", "text": '{"name":"alice"}'},
+                    },
+                }
+            ],
+        }
+    }
+    assert (
+        client.post(
+            f"/api/v1/sessions/{session_id}/import/har",
+            content=jsonlib.dumps(har),
+            headers={"Content-Type": "application/json"},
+        ).status_code
+        == 200
+    )
+
+    response = client.get(f"/api/v1/sessions/{session_id}/export/termux")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = set(archive.namelist())
+        assert names == {
+            "api_inventory.json",
+            "dns_records.json",
+            "connections.json",
+            "events.json",
+            "authorized_requests.har",
+            "capture_summary.json",
+        }
+        inventory = jsonlib.loads(archive.read("api_inventory.json"))
+        summary = jsonlib.loads(archive.read("capture_summary.json"))
+        har_out = jsonlib.loads(archive.read("authorized_requests.har"))
+
+    assert inventory[0]["endpoint"] == "GET /v1/profile/{id}"
+    assert summary["counts"]["requests"] == 1
+    assert len(har_out["log"]["entries"]) == 1
+
+
+def test_termux_export_404_for_unknown_session(client):
+    assert client.get("/api/v1/sessions/sess_missing/export/termux").status_code == 404
