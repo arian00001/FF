@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api import serializers
 from api.deps import db_session, require_analyst
 from capture.packet_ingestion import IngestionError, normalise
 from database import repository
@@ -62,10 +63,4 @@ async def ingest_metadata(payload: MetadataBatch, db: AsyncSession = Depends(db_
 @router.get("/metadata/{session_id}", dependencies=[Depends(require_analyst)])
 async def list_metadata(session_id: str, db: AsyncSession = Depends(db_session)):
     rows = await repository.traffic_records(db, session_id)
-    return {"records": [serializers_metadata(row) for row in rows]}
-
-
-def serializers_metadata(row):
-    from api.serializers import metadata_view
-
-    return metadata_view(row)
+    return {"records": [serializers.metadata_view(row) for row in rows]}
