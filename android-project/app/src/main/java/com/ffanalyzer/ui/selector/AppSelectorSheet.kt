@@ -127,15 +127,17 @@ fun AppSelectorSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 val iconBitmap = remember(app.packageName) {
-                                    app.icon.toBitmap().asImageBitmap()
+                                    app.icon?.toBitmap()?.asImageBitmap()
                                 }
-                                Image(
-                                    bitmap = iconBitmap,
-                                    contentDescription = app.appName,
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                )
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = app.appName,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                    )
+                                }
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
