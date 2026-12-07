@@ -52,3 +52,23 @@ The existing VPN capture remains the metadata source and needs no change to keep
 ## 7. CI
 
 The repository's GitHub token used to build this backend has only read:user and repo scopes, so a workflow file cannot be added by the assistant. To enable automated tests, add .github/workflows/python-backend.yml with a job that installs python_backend/requirements-test.txt and runs python -m pytest in that directory.
+
+
+## 8. HAR import (no proxy needed)
+
+If you already capture with a tool you are authorized to use, you do not need the proxy at all:
+
+    SID=$(curl -s -X POST http://127.0.0.1:8000/api/v1/sessions \
+      -H "Content-Type: application/json" \
+      -d '{"label":"bb","target_package":"in-scope host","authorized_by":"me",
+           "authorization_note":"program scope","authorization_confirmed":true}' \
+      | python -c 'import sys,json;print(json.load(sys.stdin)["session_id"])')
+
+    curl --data-binary @capture.har -H "Content-Type: application/json" \
+      http://127.0.0.1:8000/api/v1/sessions/$SID/import/har
+
+Then read it back:
+
+    curl -s http://127.0.0.1:8000/api/v1/sessions/$SID/requests
+    curl -s http://127.0.0.1:8000/api/v1/sessions/$SID/endpoints
+    curl -s http://127.0.0.1:8000/api/v1/sessions/$SID/statistics
