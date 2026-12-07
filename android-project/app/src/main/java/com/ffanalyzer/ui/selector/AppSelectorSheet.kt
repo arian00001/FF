@@ -1,13 +1,16 @@
 package com.ffanalyzer.ui.selector
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -20,11 +23,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import com.ffanalyzer.data.InstalledAppInfo
 import com.ffanalyzer.ui.components.FFCard
 import com.ffanalyzer.ui.theme.FFColors
@@ -83,6 +89,14 @@ fun AppSelectorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (!isLoading && apps.none { it.isKnownFreeFireVariant }) {
+                Text(
+                    text = "Free Fire not found. Please install the game first.",
+                    fontSize = 12.sp,
+                    color = tokens.textSecondary
+                )
+            }
+
             if (isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier
@@ -112,7 +126,21 @@ fun AppSelectorSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                val iconBitmap = remember(app.packageName) {
+                                    app.icon.toBitmap().asImageBitmap()
+                                }
+                                Image(
+                                    bitmap = iconBitmap,
+                                    contentDescription = app.appName,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = 10.dp)
+                                ) {
                                     Text(
                                         text = app.appName,
                                         fontSize = 14.sp,
