@@ -1,0 +1,35 @@
+# Node / Web Companion
+node_modules/
+dist/
+coverage/
+*.log
+.env*
+!.env.example
+
+# Android / Gradle / Local IDE
+local.properties
+.gradle/
+**/build/
+build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Signing & Secrets (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+signing.properties
+keystore.properties
+
+# Android Studio / IntelliJ / OS
+.idea/
+*.iml
+.cxx/
+captures/
+.externalNativeBuild/
+.DS_Store
+Thumbs.db

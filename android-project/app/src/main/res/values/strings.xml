@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">FF Network Analyzer</string>
+    <string name="vpn_channel_name">Network Monitoring Service</string>
+    <string name="vpn_channel_description">Indicates when local non-root VpnService metadata capture is active.</string>
+    <string name="overlay_channel_name">Floating HUD Overlay</string>
+    <string name="overlay_channel_description">Keeps the compact monitoring HUD responsive during gameplay.</string>
+</resources>

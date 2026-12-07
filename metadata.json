@@ -1,0 +1,6 @@
+{
+  "name": "FF Network Analyzer",
+  "description": "Non-root Android network metadata analyzer (Kotlin, Jetpack Compose, VpnService, Room) with interactive session explorer, action timeline, and downloadable Android Studio project.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
