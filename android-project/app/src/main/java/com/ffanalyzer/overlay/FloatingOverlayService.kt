@@ -162,7 +162,7 @@ class FloatingOverlayService : android.app.Service(),
                     onDrag = { dx, dy ->
                         layoutParams.x += dx.roundToInt()
                         layoutParams.y += dy.roundToInt()
-                        runCatching { windowManager.updateViewLayout(this, layoutParams) }
+                        runCatching { windowManager.updateViewLayout(this@apply, layoutParams) }
                     },
                     onToggleMinimize = {
                         appContainer.overlayController.toggleMinimized()
