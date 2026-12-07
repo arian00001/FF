@@ -46,7 +46,8 @@ fun SettingsScreen(
     onToggleAutoSave: (Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onChangeExportFormat: (String) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onExportTermux: () -> Unit
 ) {
     val tokens = FFColors.tokens
     var showDiagnostics by remember { mutableStateOf(false) }
@@ -150,6 +151,12 @@ fun SettingsScreen(
                     FFSecondaryButton(
                         text = "View Capture Diagnostics",
                         onClick = { showDiagnostics = true },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    FFSecondaryButton(
+                        text = "Export Termux Bundle (JSON + HAR)",
+                        onClick = onExportTermux,
                         modifier = Modifier.fillMaxWidth()
                     )
 
