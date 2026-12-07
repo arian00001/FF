@@ -54,6 +54,8 @@ class ConnectionTracker(
         private const val LOG_TAG = "FFCapture"
         private const val MAX_ACTIVE_FLOWS = 600
         private const val MAX_RECENT_ERRORS = 12
+        private const val DNS_DEDUP_WINDOW_MS = 30_000L
+        private const val MAX_DNS_SIGNATURES = 400
     }
 
     private class ActiveFlow(
@@ -70,6 +72,7 @@ class ConnectionTracker(
     private val eventChannel = Channel<PacketEvent>(Channel.UNLIMITED)
     private val activeFlows = ConcurrentHashMap<String, ActiveFlow>()
     private val seenEndpoints = ConcurrentHashMap.newKeySet<String>()
+    private val recentDnsSignatures = ConcurrentHashMap<String, Long>()
     private val recentErrors = mutableListOf<String>()
 
     private val windowUploadBytes = AtomicLong(0L)
@@ -116,6 +119,7 @@ class ConnectionTracker(
         targetUid = uid
         activeFlows.clear()
         seenEndpoints.clear()
+        recentDnsSignatures.clear()
         dnsObserver.clear()
         windowUploadBytes.set(0L)
         windowDownloadBytes.set(0L)
@@ -196,6 +200,13 @@ class ConnectionTracker(
         log("INFO", "session", "Capture session stopped")
     }
 
+    /** Exact byte and connection totals, read straight from the counters. */
+    fun currentTotals(): Triple<Int, Long, Long> = Triple(
+        _liveMetrics.value.totalConnectionsCount,
+        totalUploadBytes.get(),
+        totalDownloadBytes.get()
+    )
+
     private fun startWorker() {
         workerJob = scope.launch(Dispatchers.IO) {
             for (event in eventChannel) {
@@ -257,9 +268,25 @@ class ConnectionTracker(
             val mappings = dnsObserver.observeDnsPacket(dnsPayload, now)
             if (mappings.isNotEmpty()) {
                 dnsEventCounter.incrementAndGet()
-                if (sessionId != null) {
+                val freshMappings = mappings.filter { mapping ->
+                    val signature = mapping.domain + "|" + mapping.resolvedIp + "|" +
+                        mapping.recordType + "|" + mapping.responseStatus
+                    val previous = recentDnsSignatures[signature]
+                    val duplicate = previous != null && (now - previous) < DNS_DEDUP_WINDOW_MS
+                    if (!duplicate) {
+                        recentDnsSignatures[signature] = now
+                        if (recentDnsSignatures.size > MAX_DNS_SIGNATURES) {
+                            val cutoff = now - DNS_DEDUP_WINDOW_MS
+                            recentDnsSignatures.entries.removeAll { it.value < cutoff }
+                        }
+                    }
+                    !duplicate
+                }
+                val suppressed = mappings.size - freshMappings.size
+                if (suppressed > 0) duplicatePreventedCounter.addAndGet(suppressed.toLong())
+                if (sessionId != null && freshMappings.isNotEmpty()) {
                     dnsDao.insertDnsRecords(
-                        mappings.map { mapping ->
+                        freshMappings.map { mapping ->
                             DnsEntity(
                                 sessionId = sessionId,
                                 timestamp = now,
@@ -285,6 +312,13 @@ class ConnectionTracker(
             meta.protocol == TransportProtocol.TCP -> "TCP"
             meta.protocol == TransportProtocol.UDP -> "UDP"
             else -> "OTHER"
+        }
+
+        // ICMP and other non TCP/UDP packets carry no ports, so they are counted as
+        // unsupported instead of being written as zero-port connections.
+        if (meta.protocol == TransportProtocol.OTHER && dnsPayload == null) {
+            unsupportedPacketCounter.incrementAndGet()
+            return
         }
 
         val classification = meta.classification
