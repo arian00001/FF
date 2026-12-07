@@ -102,3 +102,16 @@ Still not covered by automated tests: the Android VPN lifecycle, per-app routing
 survival with Free Fire MAX and Room persistence across process death. All of them need a
 physical device; see docs/DEVICE_TEST_PLAN.md.
 
+
+
+## Android 1.3.0 build (Termux export on device)
+
+- Source: commit c84d9ba, workflow run 47768329092 on 2026-12-07.
+- Steps green: Validate Gradle config, Compile Kotlin + validate manifest/resources, Run Unit Tests,
+  Run Android Lint, Build Debug APK, Verify Debug APK & inspect metadata.
+- APK: 58,085,560 bytes, published as the v1.3.0 release asset `FF-Analyzer-debug.apk`.
+- New in this build: Settings > Export Termux Bundle writes one zip containing
+  api_inventory.json, dns_records.json, connections.json, events.json,
+  authorized_requests.har and capture_summary.json, read straight from Room for the newest session.
+- Not verified: the export flow has not been run on a physical device, so the share sheet and the
+  zip contents are only compile- and lint-verified here. That is stated in capture_summary.json too.
