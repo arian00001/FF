@@ -41,8 +41,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Non-root Android VpnService that captures L3/L4 connection metadata and unencrypted
- * UDP/53 DNS answers exclusively for the user-selected application via addAllowedApplication().
+ * Non-root Android VpnService that captures real unencrypted UDP/53 DNS traffic of the
+ * user-selected application via addAllowedApplication().
+ *
+ * Routing model: only the DNS resolver addresses are routed into the TUN interface, because
+ * this build ships no userspace TCP/IP forwarder. All other traffic bypasses the VPN, so
+ * enabling monitoring can never cut the selected app off the internet.
  *
  * Does NOT bypass TLS/SSL certificate pinning or decrypt HTTPS/game payloads.
  */
@@ -60,6 +64,8 @@ class NetworkMonitorService : VpnService() {
 
         private const val NOTIFICATION_CHANNEL_ID = "ff_vpn_monitor_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val DNS_PRIMARY = "8.8.8.8"
+        private const val DNS_SECONDARY = "1.1.1.1"
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -141,19 +147,20 @@ class NetworkMonitorService : VpnService() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification("Monitoring · $targetAppName"), fgsType)
 
         try {
+            // Only the DNS resolvers are routed into the tunnel. This build has no userspace
+            // TCP forwarder, so routing 0.0.0.0/0 would silently drop every TCP packet of the
+            // selected app and the game would show "Network Unavailable". Routing the DNS
+            // servers alone keeps real DNS metadata capture working while every other packet
+            // (TCP and UDP) keeps using the normal network path, so the game stays online.
             val builder = Builder()
                 .setSession("FF Network Analyzer ($targetAppName)")
                 .setMtu(1500)
                 .addAddress("10.88.0.2", 32)
-                .addRoute("0.0.0.0", 0)
-                .addDnsServer("8.8.8.8")
-                .addDnsServer("1.1.1.1")
+                .addDnsServer(DNS_PRIMARY)
+                .addDnsServer(DNS_SECONDARY)
+                .addRoute(DNS_PRIMARY, 32)
+                .addRoute(DNS_SECONDARY, 32)
                 .setBlocking(true)
-
-            runCatching {
-                builder.addAddress("fd00:88::2", 128)
-                builder.addRoute("::", 0)
-            }
 
             try {
                 builder.addAllowedApplication(packageName)
