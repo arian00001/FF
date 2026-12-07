@@ -29,7 +29,12 @@ def _read_extensions(data: bytes, index: int, end: int) -> dict:
         index += ext_len
         if ext_type == EXT_SERVER_NAME and len(body) > 5:
             name_len = struct.unpack("!H", body[3:5])[0]
-            sni = body[5 : 5 + name_len].decode("idna", errors="replace")
+            raw_name = body[5 : 5 + name_len]
+            try:
+                sni = raw_name.decode("idna")
+            except UnicodeError:
+                # the idna codec rejects some real-world names; keep the bytes readable
+                sni = raw_name.decode("latin-1", errors="replace")
         elif ext_type == EXT_ALPN and len(body) > 2:
             cursor = 2
             while cursor < len(body):
