@@ -297,13 +297,25 @@ class NetworkMonitorService : VpnService() {
                     while (!sock.isClosed) {
                         sock.receive(recvPacket)
                         val responseBytes = recvBuf.copyOfRange(0, recvPacket.length)
-                        val ipPacket = PacketProcessor.buildIpv4UdpResponse(
-                            srcIp = InetAddress.getByName(parsed.destinationIp),
-                            dstIp = InetAddress.getByName(parsed.sourceIp),
-                            srcPort = parsed.destinationPort,
-                            dstPort = parsed.sourcePort,
-                            payload = responseBytes
-                        )
+                        val responseSource = InetAddress.getByName(parsed.destinationIp)
+                        val responseDestination = InetAddress.getByName(parsed.sourceIp)
+                        val ipPacket = if (parsed.ipVersion == 6) {
+                            PacketProcessor.buildIpv6UdpResponse(
+                                srcIp = responseSource,
+                                dstIp = responseDestination,
+                                srcPort = parsed.destinationPort,
+                                dstPort = parsed.sourcePort,
+                                payload = responseBytes
+                            )
+                        } else {
+                            PacketProcessor.buildIpv4UdpResponse(
+                                srcIp = responseSource,
+                                dstIp = responseDestination,
+                                srcPort = parsed.destinationPort,
+                                dstPort = parsed.sourcePort,
+                                payload = responseBytes
+                            )
+                        }
                         appContainer.connectionTracker.recordRawPacket()
                         PacketProcessor.parse(ipPacket, ipPacket.size)?.let { respMeta ->
                             if (!isPaused.get()) {
@@ -376,7 +388,7 @@ class NetworkMonitorService : VpnService() {
         runCatching { vpnInterface?.close() }
         vpnInterface = null
 
-        val snapshot = appContainer.connectionTracker.liveMetrics.value
+        val totals = appContainer.connectionTracker.currentTotals()
         val sid = activeSessionId
         activeSessionId = null
 
@@ -388,9 +400,9 @@ class NetworkMonitorService : VpnService() {
                 appContainer.sessionRepository.finalizeSession(
                     sessionId = sid,
                     endTime = System.currentTimeMillis(),
-                    totalConnections = snapshot.totalConnectionsCount,
-                    totalUploadBytes = snapshot.totalUploadBytes,
-                    totalDownloadBytes = snapshot.totalDownloadBytes,
+                    totalConnections = totals.first,
+                    totalUploadBytes = totals.second,
+                    totalDownloadBytes = totals.third,
                     status = "COMPLETED"
                 )
             }
@@ -402,11 +414,13 @@ class NetworkMonitorService : VpnService() {
     }
 
     override fun onRevoke() {
+        // Stop first: stopMonitoring() publishes STOPPED, so setting the revoked state
+        // afterwards is the only way the UI can actually show it.
+        stopMonitoring()
         appContainer.connectionTracker.updateState(
             MonitoringState.PERMISSION_REQUIRED,
             "VPN permission revoked by Android system."
         )
-        stopMonitoring()
         super.onRevoke()
     }
 
