@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
@@ -64,7 +65,7 @@ def _prepare(payload: RequestIn) -> dict:
         warnings.append("binary request body was not stored as text")
 
     return {
-        "exchange_id": payload.exchange_id or f"ex_{abs(hash(payload.url + payload.method)):016x}",
+        "exchange_id": payload.exchange_id or f"ex_{uuid.uuid4().hex[:16]}",
         "session_id": payload.session_id,
         "kind": "DECRYPTED_HTTP",
         "source": payload.source,
