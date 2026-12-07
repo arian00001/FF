@@ -63,5 +63,23 @@ data class ConnectionEntity(
     @ColumnInfo(name = "dns_confidence")
     val dnsConfidence: String, // "DIRECT_QUERY", "CACHED_TTL", "NONE"
     @ColumnInfo(name = "is_repeated")
-    val isRepeated: Boolean = false
+    val isRepeated: Boolean = false,
+    @ColumnInfo(name = "traffic_category")
+    val trafficCategory: String = "UNKNOWN",
+    @ColumnInfo(name = "application_protocol")
+    val applicationProtocol: String = "",
+    @ColumnInfo(name = "tls_sni")
+    val tlsSni: String? = null,
+    @ColumnInfo(name = "alpn")
+    val alpn: String? = null,
+    @ColumnInfo(name = "tls_version")
+    val tlsVersion: String? = null,
+    @ColumnInfo(name = "quic_version")
+    val quicVersion: String? = null,
+    @ColumnInfo(name = "observation_confidence")
+    val observationConfidence: String = "UNKNOWN",
+    @ColumnInfo(name = "content_visible")
+    val contentVisible: Boolean = false,
+    @ColumnInfo(name = "observability_note")
+    val observabilityNote: String? = null
 )
