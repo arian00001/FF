@@ -10,7 +10,7 @@ from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 RECORD_KINDS = ("PACKET_METADATA", "TLS_METADATA", "DECRYPTED_HTTP", "APP_DEBUG_LOG")
-PLAINTEXT_SOURCES = ("authorized-debug-proxy", "own-app-instrumentation")
+PLAINTEXT_SOURCES = ("authorized-debug-proxy", "own-app-instrumentation", "har-import")
 
 
 def utcnow() -> datetime:
