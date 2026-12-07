@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DnsEntity::class,
         BookmarkEntity::class,
         WatchlistEntity::class,
-        HttpMetadataEntity::class
+        HttpMetadataEntity::class,
+        RuntimeLogEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -26,6 +27,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun watchlistDao(): WatchlistDao
     abstract fun httpMetadataDao(): HttpMetadataDao
+
+    abstract fun runtimeLogDao(): RuntimeLogDao
 
     companion object {
         @Volatile
@@ -94,6 +97,32 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE connections ADD COLUMN traffic_category TEXT NOT NULL DEFAULT 'UNKNOWN'")
+                db.execSQL("ALTER TABLE connections ADD COLUMN application_protocol TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE connections ADD COLUMN tls_sni TEXT")
+                db.execSQL("ALTER TABLE connections ADD COLUMN alpn TEXT")
+                db.execSQL("ALTER TABLE connections ADD COLUMN tls_version TEXT")
+                db.execSQL("ALTER TABLE connections ADD COLUMN quic_version TEXT")
+                db.execSQL("ALTER TABLE connections ADD COLUMN observation_confidence TEXT NOT NULL DEFAULT 'UNKNOWN'")
+                db.execSQL("ALTER TABLE connections ADD COLUMN content_visible INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE connections ADD COLUMN observability_note TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS runtime_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        timestamp INTEGER NOT NULL,
+                        level TEXT NOT NULL,
+                        tag TEXT NOT NULL,
+                        message TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_runtime_logs_timestamp ON runtime_logs(timestamp)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -101,7 +130,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "ff_network_analyzer.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
                     .also { INSTANCE = it }
