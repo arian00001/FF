@@ -36,7 +36,10 @@ data class ParsedPacketMetadata(
     val isRst: Boolean,
     val isFragmented: Boolean,
     val dnsPayload: ByteArray?,
-    val cleartextHttp: CleartextHttpObservation?
+    val cleartextHttp: CleartextHttpObservation?,
+    val tls: TlsHelloInfo? = null,
+    val quic: QuicInfo? = null,
+    val classification: TrafficClassification? = null
 ) {
     val isDnsTraffic: Boolean
         get() = protocol == TransportProtocol.UDP && (destinationPort == 53 || sourcePort == 53)
@@ -193,6 +196,24 @@ object PacketProcessor {
                     null
                 }
 
+                // Only the unencrypted handshake fields are read here. Encrypted TLS
+                // application data is never parsed.
+                val tlsInfo = if (payloadLength >= 9) {
+                    TlsHelloParser.parseClientHello(packet, payloadOffset, payloadLength)
+                } else {
+                    null
+                }
+
+                val classification = TrafficClassifier.classify(
+                    protocol = TransportProtocol.TCP,
+                    sourcePort = srcPort,
+                    destinationPort = dstPort,
+                    tls = tlsInfo,
+                    quic = null,
+                    http = httpObs,
+                    payloadLength = payloadLength
+                )
+
                 ParsedPacketMetadata(
                     ipVersion = ipVersion,
                     sourceIp = srcIp,
@@ -211,7 +232,10 @@ object PacketProcessor {
                     isRst = (flags and 0x04) != 0,
                     isFragmented = isFragmented,
                     dnsPayload = null,
-                    cleartextHttp = httpObs
+                    cleartextHttp = httpObs,
+                    tls = tlsInfo,
+                    quic = null,
+                    classification = classification
                 )
             }
 
@@ -229,6 +253,22 @@ object PacketProcessor {
                 } else {
                     null
                 }
+
+                val quicInfo = if (payloadLength >= 7 && dnsBytes == null) {
+                    QuicInspector.inspect(packet, payloadOffset, payloadLength)
+                } else {
+                    null
+                }
+
+                val classification = TrafficClassifier.classify(
+                    protocol = TransportProtocol.UDP,
+                    sourcePort = srcPort,
+                    destinationPort = dstPort,
+                    tls = null,
+                    quic = quicInfo,
+                    http = null,
+                    payloadLength = payloadLength
+                )
 
                 ParsedPacketMetadata(
                     ipVersion = ipVersion,
@@ -248,7 +288,10 @@ object PacketProcessor {
                     isRst = false,
                     isFragmented = isFragmented,
                     dnsPayload = dnsBytes,
-                    cleartextHttp = null
+                    cleartextHttp = null,
+                    tls = null,
+                    quic = quicInfo,
+                    classification = classification
                 )
             }
 
