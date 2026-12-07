@@ -1,21 +1,15 @@
 from __future__ import annotations
 
-import json
-import uuid
 from datetime import datetime
 from typing import Literal
-from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api import serializers
+from api import exchange_builder, serializers
 from api.deps import db_session, require_analyst
 from database import repository
-from database.models import utcnow
-from parsers import json_parser
-from security.redaction import redact_body, redact_headers, redact_query, redact_url
 
 router = APIRouter(tags=["requests"])
 
