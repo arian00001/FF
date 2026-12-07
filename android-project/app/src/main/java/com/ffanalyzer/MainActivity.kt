@@ -46,6 +46,10 @@ import com.ffanalyzer.ui.sessions.SessionsScreen
 import com.ffanalyzer.ui.settings.SettingsScreen
 import com.ffanalyzer.ui.theme.FFAnalyzerTheme
 import com.ffanalyzer.ui.theme.FFColors
+import com.ffanalyzer.export.TermuxExporter
+import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 
 enum class NavTab(val label: String) {
     HOME("Home"),
@@ -68,6 +72,7 @@ class MainActivity : ComponentActivity() {
             FFAnalyzerTheme(darkTheme = settings.darkThemeEnabled) {
                 val tokens = FFColors.tokens
                 val context = LocalContext.current
+                val exportScope = rememberCoroutineScope()
                 val liveMetrics by viewModel.liveMetrics.collectAsState()
                 val diagnostics by viewModel.diagnostics.collectAsState()
                 val selectedAppPair by viewModel.selectedAppPair.collectAsState()
@@ -279,7 +284,18 @@ class MainActivity : ComponentActivity() {
                                     onToggleAutoSave = { viewModel.updateAutoSave(it) },
                                     onToggleNotifications = { viewModel.updateNotificationsEnabled(it) },
                                     onChangeExportFormat = { viewModel.updateDefaultExportFormat(it) },
-                                    onClearHistory = { viewModel.clearAllHistory() }
+                                    onClearHistory = { viewModel.clearAllHistory() },
+                                    onExportTermux = {
+                                        exportScope.launch {
+                                            val database = (context.applicationContext as FFAnalyzerApp).database
+                                            val exported = TermuxExporter.export(context, database)
+                                            Toast.makeText(
+                                                context,
+                                                if (exported) "Bundle ready - choose where to save it" else "No captured session yet",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
                                 )
                             }
                         }
