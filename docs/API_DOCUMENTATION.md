@@ -126,3 +126,20 @@ FastAPI's standard body: {"detail": "..."} with 400 (authorization), 401 (token)
 - Present packet or TLS metadata as a decoded API request.
 - Return an empty body as if a body had been read: unreadable content is reported as unavailable with the note "Encrypted or unavailable — no authorized plaintext source."
 - Store Authorization, Cookie, password, token, api-key or similar values: they are replaced with [REDACTED] and listed in redaction_warnings.
+
+
+## POST /api/v1/sessions/{session_id}/import/har
+
+Imports a HAR 1.2 capture produced by a tool you already run (browser devtools, Burp, mitmproxy, Charles). The HAR file is the request body:
+
+    curl --data-binary @capture.har \
+      -H "Content-Type: application/json" \
+      http://127.0.0.1:8000/api/v1/sessions/$SID/import/har
+
+Returns {"imported": n, "with_response": n, "skipped": n}.
+
+- Entries are stored with source = har-import and decryption_status = plaintext, because the capturing tool already held plaintext; this backend decrypted nothing.
+- Request and response headers, bodies, timing and sizes are kept, with redaction applied exactly as on /requests.
+- A base64 response body that is not valid UTF-8 is treated as binary: the size is kept, the bytes are not stored as text.
+- Entries without a method or URL are skipped and counted.
+- 422 when the body is not JSON, is not a HAR document, or contains no usable entries.
