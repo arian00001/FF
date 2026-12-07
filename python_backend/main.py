@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from ai import gemini_engine
-from api import analysis, endpoints, imports, requests, responses, sessions, traffic
+from api import analysis, endpoints, exports, imports, requests, responses, sessions, traffic
 from database.database import DEFAULT_URL, dispose, init_db
 
 VERSION = "1.0.0"
@@ -43,7 +43,7 @@ def create_app(db_url: str | None = None) -> FastAPI:
             "analyst_token_configured": bool(os.environ.get("ANALYZER_API_TOKEN", "").strip()),
         }
 
-    for module in (sessions, traffic, requests, responses, imports, endpoints, analysis):
+    for module in (sessions, traffic, requests, responses, imports, exports, endpoints, analysis):
         app.include_router(module.router, prefix="/api/v1")
 
     return app
